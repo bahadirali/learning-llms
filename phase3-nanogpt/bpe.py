@@ -58,11 +58,14 @@ def train(text, vocab_size, verbose=False):
     return merges
 
 
-def build_vocab(merges):
-    """id -> bytes. Bytes 0..255 are themselves; merged ids are the concatenation."""
+def build_vocab(merges, special=None):
+    """id -> bytes. Bytes 0..255 are themselves; merged ids are the concatenation;
+    special tokens map to their literal UTF-8 bytes so decode can round-trip them."""
     vocab = {idx: bytes([idx]) for idx in range(256)}
     for (a, b), idx in merges.items():       # merges is ordered, so a,b already defined
         vocab[idx] = vocab[a] + vocab[b]
+    for s, idx in (special or {}).items():
+        vocab[idx] = s.encode('utf-8')
     return vocab
 
 
@@ -93,6 +96,22 @@ def encode(text, merges):
     return ids
 
 
+def encode_special(text, merges, special):
+    """Like encode, but first carve out special-token strings and emit their
+    reserved ids directly (never run through BPE). `special` is {str: id}."""
+    if not special:
+        return encode(text, merges)
+    # split while KEEPING the special-token delimiters (the capture group)
+    pattern = "(" + "|".join(re.escape(s) for s in special) + ")"
+    ids = []
+    for part in re.split(pattern, text):
+        if part in special:
+            ids.append(special[part])        # reserved id, bypasses merges
+        elif part:
+            ids.extend(encode(part, merges))  # ordinary BPE
+    return ids
+
+
 if __name__ == '__main__':
     print(f"text chars: {len(text)}, byte ids: {len(ids)}")
     merges = train(text, vocab_size=512, verbose=True)
@@ -110,3 +129,13 @@ if __name__ == '__main__':
     full = encode(text, merges)
     print(f"\nwhole corpus: {len(ids)} bytes -> {len(full)} tokens  "
           f"(compression {len(ids) / len(full):.2f}x)")
+
+    # special tokens: reserve an id above the BPE vocab
+    special = {"<|endoftext|>": 256 + len(merges)}   # 512
+    vocab = build_vocab(merges, special)
+    doc = "Hello<|endoftext|>world"
+    enc = encode_special(doc, merges, special)
+    dec = decode(enc, vocab)
+    print(f"\nspecial: {doc!r}")
+    print(f"encoded: {enc}   (<|endoftext|> = {special['<|endoftext|>']})")
+    print(f"decoded: {dec!r}   roundtrip ok: {dec == doc}")
